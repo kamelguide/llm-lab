@@ -1,3 +1,9 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Lab 5DS Kamel</title>
 <style>
   :root { color-scheme: light dark; --bord: #8884; --accent: #0f766e; }
   * { box-sizing: border-box; }
@@ -28,3 +34,91 @@
   <span id="etat">connexion…</span>
   <input id="code" type="password" placeholder="Code d'accès" autocomplete="off">
 </header>
+<main id="fil"></main>
+<form id="saisie">
+  <textarea id="question" placeholder="Posez une question…" required></textarea>
+  <button id="envoyer">Envoyer</button>
+</form>
+<script>
+const fil = document.getElementById('fil'), form = document.getElementById('saisie');
+const question = document.getElementById('question'), bouton = document.getElementById('envoyer');
+const historique = [];
+
+function bulle(role, texte) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + role; d.textContent = texte;
+  fil.appendChild(d); fil.scrollTop = fil.scrollHeight;
+  return d;
+}
+
+async function etat() {
+  try {
+    const h = await (await fetch('/api/health')).json();
+    document.getElementById('etat').textContent =
+      `version ${h.version} · ${h.modele} · ${h.modele_pret ? 'modèle prêt' : 'modèle absent'}` +
+      (h.rag ? ` · RAG ${h.embedding_pret ? 'prêt' : 'sans embedding'}` : '');
+  } catch { document.getElementById('etat').textContent = 'API injoignable'; }
+}
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const texte = question.value.trim();
+  if (!texte) return;
+  question.value = ''; bouton.disabled = true;
+  historique.push({ role: 'user', content: texte });
+  bulle('user', texte);
+  const sortie = bulle('assistant', '…');
+  const debut = performance.now();
+  let reponse = '';
+  try {
+    const r = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-access-code': document.getElementById('code').value },
+      body: JSON.stringify({ messages: historique.slice(-20) }),
+    });
+    if (!r.ok) {
+      let detail = '';
+      try { const d = (await r.json()).detail; detail = typeof d === 'string' ? d : ''; } catch {}
+      throw new Error(r.status === 401 ? "code d'accès invalide" : (detail || 'erreur ' + r.status));
+    }
+    let sources = [];
+    try { sources = JSON.parse(r.headers.get('x-sources') || '[]'); } catch {}
+    const lecteur = r.body.getReader(), decodeur = new TextDecoder();
+    for (;;) {
+      const { done, value } = await lecteur.read();
+      if (done) break;
+      reponse += decodeur.decode(value, { stream: true });
+      sortie.textContent = reponse; fil.scrollTop = fil.scrollHeight;
+    }
+    historique.push({ role: 'assistant', content: reponse });
+    const s = (performance.now() - debut) / 1000;
+    const m = document.createElement('div');
+    m.className = 'mesure';
+    m.textContent = `${s.toFixed(1)} s · ${(reponse.length / s).toFixed(0)} caractères/s`;
+    fil.appendChild(m);
+    if (sources.length) {
+      const src = document.createElement('div');
+      src.className = 'sources';
+      src.append('Sources : ');
+      for (const p of sources) {
+        const e = document.createElement('span');
+        e.textContent = `[${p.numero}] ${p.theme} (${p.score.toFixed(2)})`;
+        e.title = p.texte;
+        src.appendChild(e);
+      }
+      fil.appendChild(src); fil.scrollTop = fil.scrollHeight;
+    }
+  } catch (err) {
+    sortie.textContent = 'Échec : ' + err.message;
+    historique.pop();
+  }
+  bouton.disabled = false; question.focus();
+});
+question.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+});
+bulle('assistant', "Bonjour ! Je suis l'assistant de Polytechnique Sousse. Saisissez votre code d'accès en haut à droite, puis posez votre question.");
+etat(); setInterval(etat, 15000);
+</script>
+</body>
+</html>
